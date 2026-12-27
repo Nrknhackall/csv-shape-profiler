@@ -10,6 +10,7 @@ def _encoding(path:Path,requested:str)->str:
     if requested!="auto": return requested
     with path.open("rb") as f: prefix=f.read(4)
     if prefix.startswith(b"\xef\xbb\xbf"): return "utf-8-sig"
+    if prefix.startswith(b"\xff\xfe\x00\x00") or prefix.startswith(b"\x00\x00\xfe\xff"): return "utf-32"
     if prefix.startswith(b"\xff\xfe") or prefix.startswith(b"\xfe\xff"): return "utf-16"
     return "utf-8"
 

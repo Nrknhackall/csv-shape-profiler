@@ -21,6 +21,11 @@ class CSVProfileTests(unittest.TestCase):
  def test_utf8_bom_and_utf16_auto(self):
   self.put("name,value\né,1\n".encode("utf-8-sig")); self.assertEqual(profile(self.path)["encoding"],"utf-8-sig")
   self.put("name,value\né,1\n".encode("utf-16")); self.assertEqual(profile(self.path)["encoding"],"utf-16")
+ def test_utf32_little_and_big_endian_bom_auto(self):
+  for data in ("name,value\né,1\n".encode("utf-32"), b"\x00\x00\xfe\xff" + "name,value\né,1\n".encode("utf-32-be")):
+   self.put(data); result=profile(self.path)
+   self.assertEqual(result["encoding"],"utf-32"); self.assertEqual(result["rows"],1)
+   self.assertEqual([column["name"] for column in result["columns"]],["name","value"])
  def test_bad_encoding_rejected(self):
   self.put(b"a,b\n\xff,1\n")
   with self.assertRaises((ProfileError,UnicodeError)): profile(self.path)
