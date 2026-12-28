@@ -39,11 +39,12 @@ def _kind(value:str)->str:
     try: dt.datetime.fromisoformat(v.replace("Z","+00:00")); return "datetime"
     except ValueError: return "text"
 
-def profile(path:str|Path,*,delimiter:str="auto",encoding:str="auto",has_header:bool=True,distinct_limit:int=100000)->dict[str,Any]:
+def profile(path:str|Path,*,delimiter:str="auto",encoding:str="auto",has_header:bool=True,distinct_limit:int=100000,distinct_memory_limit:int=64*1024*1024)->dict[str,Any]:
     p=Path(path)
     if not p.is_file(): raise ProfileError("input must be an existing file")
     if delimiter not in ("auto",*DELIMITERS): raise ProfileError("unsupported delimiter")
     if distinct_limit<1: raise ProfileError("distinct_limit must be at least one")
+    if distinct_memory_limit<1: raise ProfileError("distinct_memory_limit must be at least one byte")
     codec=_encoding(p,encoding)
     try: stream=p.open("r",encoding=codec,newline="")
     except (OSError,LookupError) as exc: raise ProfileError(str(exc)) from exc
@@ -59,12 +60,12 @@ def profile(path:str|Path,*,delimiter:str="auto",encoding:str="auto",has_header:
         else:
             names=[f"column_{i+1}" for i in range(len(first))]
             initial_rows=[first]
-        columns=[{"index":i+1,"name":name,"non_empty":0,"blank":0,"distinct_count":0,"distinct_exact":True,"types":{k:0 for k in ("boolean","integer","decimal","date","datetime","text")},"_seen":set()} for i,name in enumerate(names)]
+        columns=[{"index":i+1,"name":name,"non_empty":0,"blank":0,"distinct_count":0,"distinct_exact":True,"types":{k:0 for k in ("boolean","integer","decimal","date","datetime","text")},"_seen":set(),"_seen_bytes":0} for i,name in enumerate(names)]
         rows=0; width_mismatches=0; extra_fields=0; missing_fields=0; error=None
         def ensure_width(width:int)->None:
             while width>len(columns):
                 index=len(columns)+1
-                columns.append({"index":index,"name":f"extra_{index-len(names)}","non_empty":0,"blank":0,"distinct_count":0,"distinct_exact":True,"types":{k:0 for k in ("boolean","integer","decimal","date","datetime","text")},"_seen":set()})
+                columns.append({"index":index,"name":f"extra_{index-len(names)}","non_empty":0,"blank":0,"distinct_count":0,"distinct_exact":True,"types":{k:0 for k in ("boolean","integer","decimal","date","datetime","text")},"_seen":set(),"_seen_bytes":0})
         def consume(row:list[str])->None:
             nonlocal rows,width_mismatches,extra_fields,missing_fields
             rows+=1
@@ -78,7 +79,9 @@ def profile(path:str|Path,*,delimiter:str="auto",encoding:str="auto",has_header:
                 if kind in col["types"]: col["types"][kind]+=1
                 seen=col["_seen"]
                 if value not in seen:
-                    if len(seen)<distinct_limit: seen.add(value)
+                    value_size=sys.getsizeof(value)
+                    if len(seen)<distinct_limit and col["_seen_bytes"]+value_size<=distinct_memory_limit:
+                        seen.add(value); col["_seen_bytes"]+=value_size
                     else: col["distinct_exact"]=False
         for row in initial_rows: consume(row)
         try:
@@ -86,17 +89,17 @@ def profile(path:str|Path,*,delimiter:str="auto",encoding:str="auto",has_header:
         except (csv.Error,UnicodeError) as exc: error=f"parse stopped near physical line {reader.line_num}: {exc}"
         result_columns=[]
         for col in columns:
-            result_columns.append({k:v for k,v in col.items() if k!="_seen"} | {"distinct_count":len(col["_seen"])})
-        return {"file":str(p),"encoding":codec,"delimiter":dialect.delimiter,"has_header":has_header,"rows":rows,"columns":result_columns,"row_width_mismatches":width_mismatches,"extra_fields":extra_fields,"missing_fields":missing_fields,"complete":error is None,"error":error}
+            result_columns.append({k:v for k,v in col.items() if not k.startswith("_")} | {"distinct_count":len(col["_seen"]),"distinct_memory_bytes":col["_seen_bytes"]})
+        return {"file":str(p),"encoding":codec,"delimiter":dialect.delimiter,"has_header":has_header,"rows":rows,"columns":result_columns,"row_width_mismatches":width_mismatches,"extra_fields":extra_fields,"missing_fields":missing_fields,"distinct_limit":distinct_limit,"distinct_memory_limit":distinct_memory_limit,"complete":error is None,"error":error}
 
 def main(argv:list[str]|None=None)->int:
     p=argparse.ArgumentParser(description="Summarize CSV structure without printing field values.")
     p.add_argument("file"); p.add_argument("--delimiter",choices=("auto",*DELIMITERS),default="auto")
     p.add_argument("--encoding",default="auto",help="auto, utf-8, utf-8-sig, utf-16, cp1252, etc.")
-    p.add_argument("--no-header",action="store_true"); p.add_argument("--distinct-limit",type=int,default=100000)
+    p.add_argument("--no-header",action="store_true"); p.add_argument("--distinct-limit",type=int,default=100000); p.add_argument("--distinct-memory-limit",type=int,default=64*1024*1024,help="maximum retained unique-string memory per column in bytes")
     p.add_argument("--format",choices=("text","json"),default="text")
     a=p.parse_args(argv)
-    try: report=profile(a.file,delimiter=a.delimiter,encoding=a.encoding,has_header=not a.no_header,distinct_limit=a.distinct_limit)
+    try: report=profile(a.file,delimiter=a.delimiter,encoding=a.encoding,has_header=not a.no_header,distinct_limit=a.distinct_limit,distinct_memory_limit=a.distinct_memory_limit)
     except (OSError,ProfileError,UnicodeError) as exc:
         if a.format=="json": print(json.dumps({"file":a.file,"error":str(exc)},ensure_ascii=True,indent=2))
         else: print(f"error: {exc}",file=sys.stderr)
