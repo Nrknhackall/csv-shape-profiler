@@ -31,6 +31,10 @@ class CSVProfileTests(unittest.TestCase):
   with self.assertRaises((ProfileError,UnicodeError)): profile(self.path)
  def test_distinct_limit_bounds_memory(self):
   self.put(b"v\na\nb\nc\n"); c=profile(self.path,distinct_limit=2)["columns"][0]; self.assertEqual(c["distinct_count"],2); self.assertFalse(c["distinct_exact"])
+ def test_distinct_string_memory_limit_bounds_retained_values(self):
+  first="a"*40; second="b"*40; self.put(f"value\n{first}\n{second}\n".encode())
+  limit=sys.getsizeof(first); c=profile(self.path,distinct_limit=10,distinct_memory_limit=limit)["columns"][0]
+  self.assertEqual(c["distinct_count"],1); self.assertFalse(c["distinct_exact"]); self.assertLessEqual(c["distinct_memory_bytes"],limit)
  def test_malformed_csv_reports_partial_result(self):
   self.put(b"a,b\n1,\"unterminated\n"); r=profile(self.path); self.assertFalse(r["complete"]); self.assertIsNotNone(r["error"])
  def test_values_are_never_in_report(self):
@@ -39,6 +43,7 @@ class CSVProfileTests(unittest.TestCase):
   with self.assertRaises(ProfileError): profile(self.path)
   self.put(b"a\n1\n")
   with self.assertRaises(ProfileError): profile(self.path,distinct_limit=0)
+  with self.assertRaises(ProfileError): profile(self.path,distinct_memory_limit=0)
  def test_cli_json(self):
   self.put(b"a\n1\n"); script=str(Path(__file__).resolve().parents[1]/"csv_shape_profiler.py")
   p=subprocess.run([sys.executable,script,str(self.path),"--format","json"],capture_output=True,text=True,encoding="utf-8")
